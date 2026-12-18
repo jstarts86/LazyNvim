@@ -12,6 +12,11 @@
 
 local uv = vim.uv
 
+-- Mirrors the default-on gate in lua/plugins/intellij_lsp.lua: intellij-lsp.nvim
+-- replaces jdtls for Java/Kotlin unless INTELLIJ_LSP=0, so this spec must not
+-- start a second JVM language server alongside it.
+local intellij = vim.env.INTELLIJ_LSP ~= "0"
+
 --------------------------------------------------------------------------------
 -- JDK discovery
 --------------------------------------------------------------------------------
@@ -372,6 +377,7 @@ end
 return {
   {
     "mfussenegger/nvim-jdtls",
+    enabled = not intellij,
     init = function()
       -- Registered from `init` rather than `opts` so the health check exists
       -- before the first java buffer, and so the release hook is in place even
