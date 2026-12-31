@@ -65,7 +65,7 @@
   "noice.nvim": { "branch": "main", "commit": "7bfd942445fb63089b59f97ca487d605e715f155" },
   "nui.nvim": { "branch": "main", "commit": "a2ef3bb6d871dc920af900fd653b8338f3339920" },
   "nvim-ansible": { "branch": "main", "commit": "8bd3df762669ea31bc81d66f1afb1420cbaa939b" },
-  "nvim-async": { "branch": "main", "commit": "48cfcea21ae97f8ac74ed3e040bfbc58b16a0521" },
+  "nvim-async": { "branch": "main", "commit": "de18f17b2f4b6d8c88c8c4b4d9007fde8f1e521d" },
   "nvim-dap": { "branch": "master", "commit": "844fb68fb8716fb85e68e133668f4f195ac7aa5f" },
   "nvim-dap-python": { "branch": "master", "commit": "1808458eba2b18f178f990e01376941a42c7f93b" },
   "nvim-dap-ui": { "branch": "master", "commit": "cc9dd33aade7f20bae414d0cba163bc60d4d4b43" },
