@@ -35,6 +35,11 @@ return {
   {
     "dmtrKovalenko/fff.nvim",
     build = function()
+      -- macOS 26/27 + Xcode 27's ld: rustc's strip step leaves the Mach-O
+      -- LINKEDIT string pool 8-byte misaligned, so dyld refuses the dylib
+      -- ("mis-aligned LINKEDIT string pool"). rust-lang/rust#157750.
+      -- Keep symbols in the local build so the download fallback stays usable.
+      vim.env.CARGO_PROFILE_RELEASE_STRIP = "none"
       require("fff.download").download_or_build_binary()
     end,
     lazy = false,
