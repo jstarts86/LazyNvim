@@ -82,6 +82,42 @@ vim.keymap.set("n", "<leader>tb", function()
   print("Background set to: " .. vim.o.background)
 end, { desc = "Toggle background (light/dark)" })
 
+-- Rex pane navigation, vim-tmux-navigator style.
+-- Inside a Rex terminal (REX_BLOCK set; older builds export REX_SESSION) and
+-- outside tmux: ctrl+h/j/k/l moves between nvim splits and, at nvim's outer
+-- edge, hands the key to Rex so focus leaves nvim for the neighbouring pane.
+-- Rex's own ctrl+hjkl binding lets the key through untouched whenever nvim is
+-- the pane's foreground program.
+-- Guarded so the same config keeps working under tmux / a plain terminal.
+-- Keep this here, not in a plugin spec: LazyVim maps <C-h/j/k/l> on VeryLazy
+-- and would overwrite it.
+-- The Herdr desktop app works the same way: its terminals have
+-- HC_TERMINAL_SOCKET, its ctrl+hjkl (mods/nav-history in chezmoi's
+-- dot_config/herdr-app) hands the key to nvim, and at the edge nvim asks the
+-- app to move with `herdr-app do pane.go`. herdr-app is Mac-only, so in a space
+-- on the Spark the keys just move between nvim splits.
+local in_rex = (vim.env.REX_BLOCK or vim.env.REX_SESSION) ~= nil
+local in_herdr_app = vim.env.HC_TERMINAL_SOCKET ~= nil and vim.fn.executable("herdr-app") == 1
+if (in_rex or in_herdr_app) and vim.env.TMUX == nil then
+  local function rex_navigate(wincmd, direction)
+    return function()
+      local win = vim.api.nvim_get_current_win()
+      vim.cmd.wincmd(wincmd)
+      if vim.api.nvim_get_current_win() == win then
+        if in_rex then
+          vim.system({ "rex", "focus", direction })
+        else
+          vim.system({ "herdr-app", "do", "pane.go", "--direction", direction })
+        end
+      end
+    end
+  end
+  vim.keymap.set("n", "<C-h>", rex_navigate("h", "left"), { desc = "Go to left window/pane" })
+  vim.keymap.set("n", "<C-j>", rex_navigate("j", "down"), { desc = "Go to down window/pane" })
+  vim.keymap.set("n", "<C-k>", rex_navigate("k", "up"), { desc = "Go to up window/pane" })
+  vim.keymap.set("n", "<C-l>", rex_navigate("l", "right"), { desc = "Go to right window/pane" })
+end
+
 -- keymap.set("n", "<leader>ip", function()
 --   local venv = os.getenv("VIRTUAL_ENV") or os.getenv("CONDA_PREFIX")
 --   if venv ~= nil then
