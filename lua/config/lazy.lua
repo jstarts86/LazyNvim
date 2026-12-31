@@ -26,6 +26,8 @@ require("lazy").setup({
     version = false, -- always use the latest git commit
     -- version = "*", -- try installing the latest stable version for plugins that support semver
   },
+  -- Plugins marked `dev = true` load from ~/dev/<name> when it exists, otherwise from GitHub.
+  dev = { path = "~/dev", fallback = true },
   install = { colorscheme = { "rose-pine", "habamax" } },
   checker = { enabled = true }, -- automatically check for plugin updates
   performance = {

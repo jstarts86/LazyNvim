@@ -6,12 +6,15 @@
 return {
   {
     "jstarts86/nvim-async",
+    dev = true, -- use ~/dev/nvim-async when present (see config/lazy.lua)
     lazy = false,
     priority = 900,
     -- String build command runs asynchronously via lazy.nvim's task:spawn (non-blocking UI)
     build = 'PATH="$HOME/.cargo/bin:$PATH" cargo build --release -p nvim-async-cli',
     opts = {
       auto_bootstrap = true,
+      -- While connected, <leader>e opens the remote tree instead of neo-tree.
+      tree = { position = "right", keymap = "<leader>e" },
     },
     config = function(plugin, opts)
       opts = vim.tbl_extend("force", {}, opts or {})
@@ -32,7 +35,7 @@ return {
       {
         "<leader>Ac",
         function()
-          require("nvim-async").pick_host({ open_after = "files" })
+          require("nvim-async").pick_host()
         end,
         desc = "Connect to SSH Host (picker)",
       },
@@ -64,9 +67,9 @@ return {
       {
         "<leader>Ae",
         function()
-          require("nvim-async.picker").explorer()
+          require("nvim-async.tree").toggle()
         end,
-        desc = "Remote File Explorer",
+        desc = "Remote File Tree",
       },
       {
         "<leader>At",
