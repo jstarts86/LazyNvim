@@ -1,0 +1,402 @@
+-- Runs mddog (`mdd`) in a Neovim split instead of a terminal-multiplexer pane.
+--
+-- mddog draws its page as Kitty graphics, which :terminal does not display. But
+-- Neovim hands those sequences to us (TermRequest), so we pass the image data on
+-- to the real terminal and redo each placement at the split's screen position.
+-- `sync` keeps the placements right as windows move, close or get covered.
+local M = {}
+
+local ns = vim.api.nvim_create_namespace("mddog")
+local group = vim.api.nvim_create_augroup("mddog", { clear = true })
+local ffi = require("ffi")
+pcall(
+  ffi.cdef,
+  "struct mddog_ws { unsigned short row, col, xpixel, ypixel; }; int ioctl(int, unsigned long, ...);"
+)
+
+-- The one open preview: { buf, chan, file, tiles, images, drawn, cell, probing, chunked }
+local session
+
+-- "height;width" of a terminal cell in pixels, or nil if the terminal won't say.
+local function cell_size()
+  local ws = ffi.new("struct mddog_ws")
+  local req = jit.os == "OSX" and 0x40087468 or 0x5413 -- TIOCGWINSZ
+  for fd = 0, 2 do
+    if ffi.C.ioctl(fd, req, ws) == 0 and ws.xpixel > 0 and ws.ypixel > 0 and ws.col > 0 and ws.row > 0 then
+      return ("%d;%d"):format(math.floor(ws.ypixel / ws.row), math.floor(ws.xpixel / ws.col))
+    end
+  end
+end
+
+local function reply(s, data)
+  pcall(vim.api.nvim_chan_send, s.chan, data)
+end
+
+local function send_cell(s)
+  local cell = cell_size()
+  if cell and cell ~= s.cell then
+    s.cell = cell
+    reply(s, "\27[6;" .. cell .. "t")
+  end
+end
+
+local function preview_win(s)
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if vim.api.nvim_win_get_buf(win) == s.buf then
+      return win
+    end
+  end
+end
+
+-- Screen rows (1-based) where a float overlaps columns `left`..`right`. Images draw
+-- over text, so they have to make room for floats.
+local function covered_rows(left, right)
+  local rows = {}
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    local cfg = vim.api.nvim_win_get_config(win)
+    if cfg.relative ~= "" and not cfg.hide then
+      local pos = vim.api.nvim_win_get_position(win)
+      local pad = (cfg.border and cfg.border ~= "none") and 2 or 0
+      if pos[2] + 1 <= right and pos[2] + cfg.width + pad >= left then
+        for row = pos[1] + 1, pos[1] + cfg.height + pad do
+          rows[row] = true
+        end
+      end
+    end
+  end
+  return rows
+end
+
+-- What should be on screen now: placement key -> escape sequence.
+local function wanted(s)
+  local out = {}
+  local win = preview_win(s)
+  if not win then
+    return out
+  end
+  local info = vim.fn.getwininfo(win)[1]
+  local top, left = info.winrow + info.winbar, info.wincol + info.textoff
+  local width = info.width - info.textoff
+  local covered = covered_rows(left, left + width - 1)
+
+  for id, t in pairs(s.tiles) do
+    local cols = math.min(t.c, width - t.col)
+    local cell_h = t.h / t.r
+    local band = 10 -- mddog uses placements 1 and 2 of each image itself
+    local first
+    -- One placement for each run of rows that is inside the window and uncovered.
+    for i = 0, t.r do
+      local line = t.line + i - info.topline
+      local free = i < t.r and line >= 0 and line < info.height and not covered[top + line]
+      if free then
+        first = first or i
+      elseif first and cols > 0 then
+        band = band + 1
+        local n = i - first
+        out[id .. ",p=" .. band] = ("\27[%d;%dH\27_Ga=p,i=%s,p=%d,x=%d,y=%d,w=%d,h=%d,c=%d,r=%d,z=%d,C=1,q=1\27\\"):format(
+          top + t.line + first - info.topline,
+          left + t.col,
+          id,
+          band,
+          t.x,
+          t.y + math.floor(first * cell_h),
+          math.floor(t.w * cols / t.c),
+          math.floor(n * cell_h),
+          cols,
+          n,
+          t.z
+        )
+        first = nil
+      end
+    end
+  end
+  return out
+end
+
+-- Bring the terminal's placements in line with `wanted`. `force` repeats the ones
+-- already there, for when the terminal may have moved or cleared them.
+local function sync(force)
+  local s = session
+  -- Nothing may come between the chunks of one image.
+  if not s or s.chunked then
+    return
+  end
+  local want = wanted(s)
+  local out = {}
+  for key, seq in pairs(want) do
+    if force or s.drawn[key] ~= seq then
+      out[#out + 1] = seq
+    end
+  end
+  for key in pairs(s.drawn) do
+    if not want[key] then
+      out[#out + 1] = "\27_Ga=d,d=i,i=" .. key .. ",q=2\27\\"
+    end
+  end
+  s.drawn = want
+  if #out > 0 then
+    -- Save and restore the cursor: Neovim doesn't know we moved it.
+    vim.api.nvim_ui_send("\27[?2026h\0277" .. table.concat(out) .. "\0278\27[?2026l")
+  end
+end
+
+local pending, pending_force = false, false
+local function sync_soon(force)
+  pending_force = pending_force or force == true
+  if pending or not session then
+    return
+  end
+  pending = true
+  vim.schedule(function()
+    local f = pending_force
+    pending, pending_force = false, false
+    sync(f)
+  end)
+end
+
+-- A graphics command from mddog.
+local function on_graphics(s, seq, cursor)
+  local control = seq:match("^\27_G([^;\27]*)") or ""
+  local k = {}
+  for key, value in control:gmatch("(%a)=([^,]*)") do
+    k[key] = value
+  end
+  local function pass()
+    vim.api.nvim_ui_send(seq .. "\27\\")
+  end
+
+  if k.a == "q" then
+    -- The startup probe. The real terminal answers it (see TermResponse below),
+    -- except for the cell size, which Neovim would swallow.
+    if k.i == "4001" and not s.probing then
+      s.probing = true
+      send_cell(s)
+      vim.api.nvim_ui_send("\27[>0q")
+    end
+    pass()
+  elseif k.a == "p" and k.p == "1" then
+    s.tiles[k.i] = {
+      line = cursor[1],
+      col = cursor[2],
+      x = tonumber(k.x) or 0,
+      y = tonumber(k.y) or 0,
+      w = tonumber(k.w),
+      h = tonumber(k.h),
+      c = tonumber(k.c),
+      r = tonumber(k.r),
+      z = tonumber(k.z) or 0,
+    }
+    sync_soon()
+  elseif k.a == "p" then
+    -- A check that the terminal still holds an image: drawn and removed at once.
+    vim.api.nvim_ui_send("\0277" .. seq .. "\27\\\0278")
+  elseif k.a == "d" and k.d == "i" and k.p == "1" then
+    s.tiles[k.i] = nil
+    sync_soon()
+  elseif k.a == "d" then
+    if k.d == "I" then
+      s.tiles[k.i], s.images[k.i] = nil, nil
+      for key in pairs(s.drawn) do
+        if vim.startswith(key, k.i .. ",") then
+          s.drawn[key] = nil
+        end
+      end
+    end
+    pass()
+  else
+    if k.a == "t" then
+      s.images[k.i] = true
+    end
+    s.chunked = k.m == "1"
+    pass()
+    if not s.chunked then
+      sync_soon()
+    end
+  end
+end
+
+function M.close()
+  local s = session
+  if not s then
+    return
+  end
+  session = nil
+  local out = {}
+  for id in pairs(s.images) do
+    out[#out + 1] = "\27_Ga=d,d=I,i=" .. id .. ",q=2\27\\"
+  end
+  if #out > 0 then
+    vim.api.nvim_ui_send((s.chunked and "\27_Gm=0;\27\\" or "") .. table.concat(out))
+  end
+  pcall(vim.fn.jobstop, s.chan)
+  if vim.api.nvim_buf_is_valid(s.buf) then
+    pcall(vim.api.nvim_buf_delete, s.buf, { force = true })
+  end
+end
+
+-- The window to split: the current one, unless it is a sidebar or a float.
+local function source_win()
+  local function usable(win)
+    return vim.api.nvim_win_get_config(win).relative == "" and vim.bo[vim.api.nvim_win_get_buf(win)].buftype == ""
+  end
+  local wins = { vim.api.nvim_get_current_win(), vim.fn.win_getid(vim.fn.winnr("#")) }
+  vim.list_extend(wins, vim.api.nvim_tabpage_list_wins(0))
+  for _, win in ipairs(wins) do
+    if win ~= 0 and usable(win) then
+      return win
+    end
+  end
+  return -1
+end
+
+local function start(file)
+  local buf = vim.api.nvim_create_buf(false, true)
+  local win = vim.api.nvim_open_win(buf, false, { split = "right", win = source_win() })
+  for opt, value in pairs({
+    number = false,
+    relativenumber = false,
+    signcolumn = "no",
+    foldcolumn = "0",
+    statuscolumn = "",
+    winbar = "",
+    list = false,
+    spell = false,
+    cursorline = false,
+    scrolloff = 0,
+    sidescrolloff = 0,
+  }) do
+    vim.api.nvim_set_option_value(opt, value, { win = win, scope = "local" })
+  end
+
+  local s = { buf = buf, file = file, tiles = {}, images = {}, drawn = {} }
+  session = s
+
+  vim.api.nvim_create_autocmd("TermRequest", {
+    group = group,
+    buffer = buf,
+    callback = function(args)
+      if session == s and vim.startswith(args.data.sequence, "\27_G") then
+        on_graphics(s, args.data.sequence, args.data.cursor)
+      end
+    end,
+  })
+  -- Keys go to mddog whenever its window has focus.
+  vim.api.nvim_create_autocmd("WinEnter", {
+    group = group,
+    buffer = buf,
+    callback = function()
+      vim.schedule(function()
+        if vim.api.nvim_get_current_buf() == buf then
+          vim.cmd.startinsert()
+        end
+      end)
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufHidden", {
+    group = group,
+    buffer = buf,
+    callback = function()
+      vim.schedule(function()
+        if session == s and #vim.fn.win_findbuf(buf) == 0 then
+          M.close()
+        end
+      end)
+    end,
+  })
+  for _, key in ipairs({ "<C-h>", "<C-j>", "<C-k>", "<C-l>" }) do
+    vim.keymap.set("t", key, "<C-\\><C-n>" .. key, { buffer = buf, remap = true, desc = "Leave the preview" })
+  end
+
+  vim.api.nvim_buf_call(buf, function()
+    s.chan = vim.fn.jobstart({ "mdd", file }, {
+      term = true,
+      on_exit = function(_, code)
+        if session ~= s then
+          return
+        end
+        if code ~= 0 and vim.api.nvim_buf_is_valid(buf) then
+          local text = vim.trim(table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"))
+          vim.notify(("Mddog: mdd exited with code %d\n%s"):format(code, text), vim.log.levels.ERROR)
+        end
+        M.close()
+      end,
+    })
+  end)
+  vim.bo[buf].bufhidden = "hide"
+end
+
+vim.api.nvim_create_autocmd("TermResponse", {
+  group = group,
+  callback = function(args)
+    local s, seq = session, args.data.sequence
+    if not s then
+      return
+    end
+    if not seq:find("\27\\$") then
+      seq = seq .. "\27\\"
+    end
+    if vim.startswith(seq, "\27P>|") then
+      if s.probing then
+        reply(s, seq)
+      end
+    elseif seq:find("^\27_G[^;]*i=400[123];") then
+      reply(s, seq)
+      if seq:find("i=4003;", 1, true) then
+        s.probing = false
+      end
+    else
+      -- The terminal dropped an image, and mddog sends it again.
+      local id = seq:match("^\27_G[^;]*i=(%d+)[^;]*;ENOENT")
+      if id and (s.images[id] or id == "4294967295") then
+        reply(s, seq)
+      end
+    end
+  end,
+})
+
+-- Neovim's own scrolling and clearing can move or drop the images.
+vim.api.nvim_create_autocmd({ "WinScrolled", "VimResized", "VimResume", "FocusGained", "TabEnter" }, {
+  group = group,
+  callback = function(args)
+    if session and args.event == "VimResized" then
+      send_cell(session)
+    end
+    sync_soon(true)
+  end,
+})
+-- ExitPre, so the running job doesn't make :qa fail.
+vim.api.nvim_create_autocmd({ "ExitPre", "VimLeavePre" }, { group = group, callback = M.close })
+
+-- Every redraw may have moved a window or opened a float; `sync` sends only changes.
+vim.api.nvim_set_decoration_provider(ns, {
+  on_end = function()
+    sync_soon()
+  end,
+})
+
+-- Preview `file` in a split, or close the preview if it already shows that file.
+function M.open(file)
+  if vim.fn.executable("mdd") == 0 then
+    vim.notify("Mddog: `mdd` is not installed", vim.log.levels.ERROR)
+    return false
+  end
+  local previous = session
+  M.close()
+  if previous and (previous.file == file or file:match("^term://")) then
+    return true
+  end
+  local ok, err = pcall(start, file)
+  if not ok then
+    M.close()
+    vim.notify("Mddog: " .. err, vim.log.levels.ERROR)
+    return false
+  end
+  return true
+end
+
+function M.is_markdown(file)
+  local lower = file:lower()
+  return lower:match("%.md$") ~= nil or lower:match("%.markdown$") ~= nil
+end
+
+return M

@@ -1,0 +1,16 @@
+local mddog = require("mddog")
+
+vim.api.nvim_create_user_command("Mddog", function(args)
+  local current = vim.api.nvim_buf_get_name(0)
+  local file = args.args ~= "" and vim.fn.fnamemodify(args.args, ":p") or current
+  if file == "" then
+    vim.notify("Mddog: save the buffer to a file first", vim.log.levels.WARN)
+    return
+  end
+  if file == current then
+    vim.cmd("silent! update")
+  end
+  mddog.open(file)
+end, { nargs = "?", complete = "file", desc = "Preview Markdown in mddog" })
+
+vim.keymap.set("n", "<leader>mp", "<cmd>Mddog<cr>", { desc = "Markdown preview (mddog)" })
