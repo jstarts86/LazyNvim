@@ -1,0 +1,106 @@
+/* markdown-preview (sammaji's fork): wide, centered page and calmer tables.
+   Loaded after the built-in styles through `theme_css` in
+   lua/plugins/markdown_side.lua. Reload the page to see changes. */
+
+/* Page: fill the window. Dragging either side still narrows it. */
+main #page-ctn {
+  max-width: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+main #page-header {
+  padding: 8px 48px;
+  border-width: 0 0 1px;
+  border-radius: 0;
+  background: var(--background);
+}
+main .markdown-body {
+  padding: 32px 48px 64px;
+  border: 0;
+  border-radius: 0;
+  background: var(--background);
+}
+
+/* Text sits in a centered column. Tables, code, diagrams and images start at that
+   width and grow past it on both sides, up to the page. */
+main .markdown-body {
+  --text-width: 50rem;
+}
+main .markdown-body > * {
+  max-width: var(--text-width);
+  margin-left: auto;
+  margin-right: auto;
+}
+main .markdown-body > :is(table, pre, :has(table, pre, img)) {
+  width: fit-content;
+  min-width: min(var(--text-width), 100%);
+  max-width: 100%;
+}
+main .markdown-body > :is(.mermaid, .flowchart, .sequence-diagrams, .dot, .chart) {
+  max-width: 100%;
+}
+main .markdown-body > :is(.mermaid, .flowchart, .sequence-diagrams, .dot) > svg {
+  display: block;
+  margin: 0 auto;
+}
+
+/* Tables: as wide as they need, up to the page. Row lines only, no grid. */
+.markdown-body table {
+  display: table;
+  width: auto;
+  max-width: 100%;
+  overflow: visible;
+  margin-top: 24px;
+  margin-bottom: 24px;
+  font-size: 0.9em;
+  line-height: 1.5;
+  word-break: normal;
+  overflow-wrap: break-word;
+  border-collapse: separate; /* collapsed borders don't follow a sticky header */
+  border-spacing: 0;
+}
+.markdown-body table tr,
+.markdown-body table tr:nth-child(2n) {
+  border: 0;
+  background: transparent;
+}
+.markdown-body table th,
+.markdown-body table td {
+  min-width: 5rem;
+  max-width: 70ch;
+  padding: 10px 24px 10px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+}
+.markdown-body table th {
+  position: sticky; /* column names stay visible in long tables */
+  top: 0;
+  z-index: 1;
+  text-align: left;
+  vertical-align: bottom;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  background: var(--background);
+  border-bottom: 2px solid var(--border);
+}
+.markdown-body table tbody tr:hover {
+  background: var(--muted);
+}
+.markdown-body table td code {
+  overflow-wrap: anywhere;
+}
+
+/* Half-screen windows: tighter spacing so wide tables still fit. */
+@media (max-width: 1000px) {
+  main #page-header {
+    padding: 8px 24px;
+  }
+  main .markdown-body {
+    padding: 24px 24px 48px;
+  }
+  .markdown-body table th,
+  .markdown-body table td {
+    min-width: 3.5rem;
+    padding: 8px 12px 8px 8px;
+  }
+}
