@@ -8,20 +8,8 @@ return {
     "jstarts86/nvim-async",
     lazy = false,
     priority = 900,
-    build = function(plugin)
-      local cargo_bin = (vim.env.HOME or "") .. "/.cargo/bin"
-      local env_path = cargo_bin .. ":" .. (vim.env.PATH or "")
-      local res = vim
-        .system({ "cargo", "build", "--release", "-p", "nvim-async-cli" }, {
-          cwd = plugin.dir,
-          env = { PATH = env_path },
-          text = true,
-        })
-        :wait()
-      if res.code ~= 0 then
-        error("nvim-async cargo build failed:\n" .. (res.stderr or res.stdout or ""))
-      end
-    end,
+    -- String build command runs asynchronously via lazy.nvim's task:spawn (non-blocking UI)
+    build = 'PATH="$HOME/.cargo/bin:$PATH" cargo build --release -p nvim-async-cli',
     opts = {
       auto_bootstrap = true,
     },
